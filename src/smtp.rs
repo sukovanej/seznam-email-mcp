@@ -174,9 +174,9 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(300);
     fields(
         otel.kind = "client",
         server.address = %cfg.smtp_host,
-        server.port = cfg.smtp_port,
-        smtp.recipients = envelope.to().len(),
-        smtp.message_size = message.len(),
+        server.port = i64::from(cfg.smtp_port),
+        smtp.recipients = telemetry::count(envelope.to().len()),
+        smtp.message_size = telemetry::count(message.len()),
     ),
     err
 )]

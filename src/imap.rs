@@ -292,7 +292,7 @@ impl Imap {
         target = "seznam_email_mcp::spans",
         name = "IMAP connect",
         skip_all,
-        fields(otel.kind = "client", server.address = %cfg.imap_host, server.port = cfg.imap_port),
+        fields(otel.kind = "client", server.address = %cfg.imap_host, server.port = i64::from(cfg.imap_port)),
         err
     )]
     pub async fn connect(cfg: &MailConfig) -> Result<Self> {
@@ -409,13 +409,13 @@ impl Imap {
             .select(utf7::encode(folder))
             .await
             .with_context(|| format!("opening folder '{folder}'"))?;
-        tracing::Span::current().record("imap.messages", mb.exists);
+        tracing::Span::current().record("imap.messages", i64::from(mb.exists));
         Ok(mb.exists)
     }
 
     /// UID, arrival date and tag keywords of every message in the selected
     /// folder that isn't marked deleted. Pass the count `select` returned.
-    #[tracing::instrument(target = "seznam_email_mcp::spans", name = "IMAP UID FETCH", skip_all, fields(otel.kind = "client", imap.messages = exists), err)]
+    #[tracing::instrument(target = "seznam_email_mcp::spans", name = "IMAP UID FETCH", skip_all, fields(otel.kind = "client", imap.messages = i64::from(exists)), err)]
     pub async fn scan(&mut self, exists: u32) -> Result<Vec<ScanRow>> {
         if exists == 0 {
             return Ok(Vec::new());
@@ -469,11 +469,11 @@ impl Imap {
         let found: HashSet<u32> = self.session.uid_search(search.to_imap()?).await?;
         let mut uids: Vec<u32> = found.into_iter().collect();
         uids.sort_unstable_by(|a, b| b.cmp(a));
-        tracing::Span::current().record("imap.uids", uids.len());
+        tracing::Span::current().record("imap.uids", telemetry::count(uids.len()));
         Ok(uids)
     }
 
-    #[tracing::instrument(target = "seznam_email_mcp::spans", name = "IMAP UID FETCH", skip_all, fields(otel.kind = "client", imap.uids = uids.len()), err)]
+    #[tracing::instrument(target = "seznam_email_mcp::spans", name = "IMAP UID FETCH", skip_all, fields(otel.kind = "client", imap.uids = telemetry::count(uids.len())), err)]
     async fn fetch(&mut self, uids: &[u32], query: &str) -> Result<Vec<Fetch>> {
         Ok(self
             .session
@@ -523,7 +523,7 @@ impl Imap {
 
     /// `op` is `+` or `-`; `flags` like `\Seen \Flagged`.
     /// Split into several commands when the UID set is long.
-    #[tracing::instrument(target = "seznam_email_mcp::spans", name = "IMAP UID STORE", skip_all, fields(otel.kind = "client", imap.uids = uids.len()), err)]
+    #[tracing::instrument(target = "seznam_email_mcp::spans", name = "IMAP UID STORE", skip_all, fields(otel.kind = "client", imap.uids = telemetry::count(uids.len())), err)]
     pub async fn store_flags(&mut self, uids: &[u32], op: char, flags: &str) -> Result<()> {
         if uids.is_empty() {
             bail!("no message UIDs given");
@@ -541,7 +541,7 @@ impl Imap {
 
     /// Move messages out of the selected folder, in batches when the UID
     /// set is long. Falls back to copy and expunge on servers without MOVE.
-    #[tracing::instrument(target = "seznam_email_mcp::spans", name = "IMAP UID MOVE", skip_all, fields(otel.kind = "client", imap.uids = uids.len()), err)]
+    #[tracing::instrument(target = "seznam_email_mcp::spans", name = "IMAP UID MOVE", skip_all, fields(otel.kind = "client", imap.uids = telemetry::count(uids.len())), err)]
     pub async fn move_to(&mut self, uids: &[u32], dest: &str) -> Result<()> {
         if uids.is_empty() {
             bail!("no message UIDs given");
@@ -561,7 +561,7 @@ impl Imap {
     }
 
     /// Delete messages in the selected folder for good.
-    #[tracing::instrument(target = "seznam_email_mcp::spans", name = "IMAP UID EXPUNGE", skip_all, fields(otel.kind = "client", imap.uids = uids.len()), err)]
+    #[tracing::instrument(target = "seznam_email_mcp::spans", name = "IMAP UID EXPUNGE", skip_all, fields(otel.kind = "client", imap.uids = telemetry::count(uids.len())), err)]
     pub async fn expunge(&mut self, uids: &[u32]) -> Result<()> {
         if uids.is_empty() {
             bail!("no message UIDs given");
@@ -583,7 +583,7 @@ impl Imap {
         Ok(())
     }
 
-    #[tracing::instrument(target = "seznam_email_mcp::spans", name = "IMAP APPEND", skip_all, fields(otel.kind = "client", imap.message_size = message.len()), err)]
+    #[tracing::instrument(target = "seznam_email_mcp::spans", name = "IMAP APPEND", skip_all, fields(otel.kind = "client", imap.message_size = telemetry::count(message.len())), err)]
     pub async fn append(&mut self, folder: &str, flags: &str, message: &[u8]) -> Result<()> {
         self.session
             .append(utf7::encode(folder), Some(flags), None, message)

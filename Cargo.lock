@@ -2115,6 +2115,7 @@ dependencies = [
  "clap",
  "futures",
  "getrandom 0.4.4",
+ "http-body",
  "lettre",
  "mail-parser",
  "opentelemetry",

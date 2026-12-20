@@ -18,11 +18,16 @@
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
+use std::pin::Pin;
+use std::task::Poll;
+
+use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::{MatchedPath, Request};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, Method};
 use axum::middleware::Next;
 use axum::response::Response;
+use http_body::{Frame, SizeHint};
 use opentelemetry::metrics::Histogram;
 use opentelemetry::propagation::Extractor;
 use opentelemetry::trace::{Status, TracerProvider as _};
@@ -95,33 +100,39 @@ pub struct Telemetry {
 pub fn init(default_filter: &str) -> Result<Telemetry> {
     let signals = Signals::from_env(|name| std::env::var(name).ok());
     let resource = (signals.traces || signals.metrics).then(resource);
+    // Logged once the subscriber is up.
+    let mut deferred_errors = Vec::new();
 
+    // A broken exporter turns its signal off instead of stopping the
+    // server: the mailbox matters more than the telemetry.
     let tracer_provider = match &resource {
-        Some(resource) if signals.traces => Some(
-            SdkTracerProvider::builder()
-                .with_batch_exporter(
-                    SpanExporter::builder()
-                        .with_http()
-                        .build()
-                        .context("setting up the OTLP span exporter")?,
-                )
-                .with_resource(resource.clone())
-                .build(),
-        ),
+        Some(resource) if signals.traces => match SpanExporter::builder().with_http().build() {
+            Ok(exporter) => Some(
+                SdkTracerProvider::builder()
+                    .with_batch_exporter(exporter)
+                    .with_resource(resource.clone())
+                    .build(),
+            ),
+            Err(e) => {
+                deferred_errors.push(format!("OTLP span exporter: {e}; traces are off"));
+                None
+            }
+        },
         _ => None,
     };
     let meter_provider = match &resource {
-        Some(resource) if signals.metrics => Some(
-            SdkMeterProvider::builder()
-                .with_periodic_exporter(
-                    MetricExporter::builder()
-                        .with_http()
-                        .build()
-                        .context("setting up the OTLP metric exporter")?,
-                )
-                .with_resource(resource.clone())
-                .build(),
-        ),
+        Some(resource) if signals.metrics => match MetricExporter::builder().with_http().build() {
+            Ok(exporter) => Some(
+                SdkMeterProvider::builder()
+                    .with_periodic_exporter(exporter)
+                    .with_resource(resource.clone())
+                    .build(),
+            ),
+            Err(e) => {
+                deferred_errors.push(format!("OTLP metric exporter: {e}; metrics are off"));
+                None
+            }
+        },
         _ => None,
     };
 
@@ -149,6 +160,9 @@ pub fn init(default_filter: &str) -> Result<Telemetry> {
     if let Some(provider) = &meter_provider {
         global::set_meter_provider(provider.clone());
     }
+    for e in deferred_errors {
+        tracing::error!("{e}");
+    }
     if let Some(protocol) = std::env::var("OTEL_EXPORTER_OTLP_PROTOCOL")
         .ok()
         .filter(|p| p.trim() != "http/protobuf")
@@ -159,10 +173,10 @@ pub fn init(default_filter: &str) -> Result<Telemetry> {
              http/protobuf; point the endpoint at the collector's OTLP/HTTP port (4318)"
         );
     }
-    if signals.traces || signals.metrics {
+    if tracer_provider.is_some() || meter_provider.is_some() {
         tracing::info!(
-            traces = signals.traces,
-            metrics = signals.metrics,
+            traces = tracer_provider.is_some(),
+            metrics = meter_provider.is_some(),
             "exporting OpenTelemetry data over OTLP/HTTP"
         );
     }
@@ -336,11 +350,31 @@ impl Extractor for HeaderExtractor<'_> {
     }
 }
 
+/// The request method, or `_OTHER` for one outside the standard set, so a
+/// client inventing methods can't add metric series.
+fn known_method(method: &Method) -> &'static str {
+    match *method {
+        Method::GET => "GET",
+        Method::HEAD => "HEAD",
+        Method::POST => "POST",
+        Method::PUT => "PUT",
+        Method::DELETE => "DELETE",
+        Method::CONNECT => "CONNECT",
+        Method::OPTIONS => "OPTIONS",
+        Method::TRACE => "TRACE",
+        Method::PATCH => "PATCH",
+        _ => "_OTHER",
+    }
+}
+
 /// Middleware: a server span and a duration metric for each request. A
 /// `traceparent` header from the client becomes the span's parent.
+///
+/// Both end when the response body does. MCP answers a POST with an SSE
+/// stream, so the headers go out before the tool has even started.
 pub async fn trace_http(mut request: Request, next: Next) -> Response {
     let started = Instant::now();
-    let method = request.method().as_str().to_string();
+    let method = known_method(request.method());
     // The route template, never the raw path, so a scan for random URLs
     // can't blow up the metric's cardinality.
     let route = request
@@ -348,12 +382,14 @@ pub async fn trace_http(mut request: Request, next: Next) -> Response {
         .get::<MatchedPath>()
         .map_or("unmatched", MatchedPath::as_str)
         .to_string();
+    // The conventions name a span with an unknown method just "HTTP".
+    let name_method = if method == "_OTHER" { "HTTP" } else { method };
     let span = tracing::info_span!(
         target: SPANS,
         "http.request",
-        otel.name = %format_args!("{method} {route}"),
+        otel.name = %format_args!("{name_method} {route}"),
         otel.kind = "server",
-        http.request.method = %method,
+        http.request.method = method,
         http.route = %route,
         http.response.status_code = tracing::field::Empty,
     );
@@ -365,7 +401,7 @@ pub async fn trace_http(mut request: Request, next: Next) -> Response {
     let response = next.run(request).instrument(span.clone()).await;
 
     let status = response.status();
-    span.record("http.response.status_code", status.as_u16());
+    span.record("http.response.status_code", i64::from(status.as_u16()));
     // Server spans count only 5xx as errors.
     if status.is_server_error() {
         span.set_status(Status::error(""));
@@ -378,8 +414,73 @@ pub async fn trace_http(mut request: Request, next: Next) -> Response {
     if status.is_server_error() {
         attrs.push(KeyValue::new("error.type", status.as_str().to_string()));
     }
-    METRICS
-        .http_request
-        .record(started.elapsed().as_secs_f64(), &attrs);
-    response
+    let (parts, body) = response.into_parts();
+    let body = TracedBody {
+        inner: body,
+        span,
+        finish: Some((started, attrs)),
+    };
+    Response::from_parts(parts, Body::new(body))
+}
+
+/// A response body that keeps the request span open and records the
+/// duration metric when the last frame goes out, the body fails, or the
+/// client hangs up and the body is dropped.
+struct TracedBody {
+    inner: Body,
+    span: Span,
+    finish: Option<(Instant, Vec<KeyValue>)>,
+}
+
+impl TracedBody {
+    fn finish(&mut self) {
+        if let Some((started, attrs)) = self.finish.take() {
+            // tracing-opentelemetry ends a span at its last exit, so enter
+            // it once more here.
+            let _entered = self.span.enter();
+            METRICS
+                .http_request
+                .record(started.elapsed().as_secs_f64(), &attrs);
+        }
+    }
+}
+
+impl HttpBody for TracedBody {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        let this = &mut *self;
+        let polled = {
+            let _entered = this.span.enter();
+            Pin::new(&mut this.inner).poll_frame(cx)
+        };
+        if matches!(polled, Poll::Ready(None | Some(Err(_)))) {
+            this.finish();
+        }
+        polled
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+impl Drop for TracedBody {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+/// A count as a span attribute. tracing-opentelemetry exports unsigned
+/// fields as strings, so counts and ports go in as `i64`.
+pub fn count(n: usize) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
 }
