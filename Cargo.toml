@@ -2,6 +2,8 @@
 name = "seznam-email-mcp"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
+repository = "https://github.com/sukovanej/seznam-email-mcp"
 
 [dependencies]
 anyhow = "1.0.105"

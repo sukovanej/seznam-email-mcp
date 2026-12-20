@@ -157,3 +157,7 @@ mise run check
 ```
 
 That runs the format check, clippy with warnings as errors, shellcheck, and the tests.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
