@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - OpenTelemetry traces and metrics over OTLP/HTTP, off until `OTEL_EXPORTER_OTLP_ENDPOINT` is set. Each trace runs from the HTTP request through the tool call down to single IMAP commands and the SMTP send, and joins a client's trace when it sends `traceparent`. Spans hold counts, never addresses, subjects, search terms or folder names. Duration histograms cover HTTP requests, tool calls per tool, IMAP logins and SMTP sends.
 
+### Removed
+
+- The droplet provisioning: `deploy/provision.sh`, the systemd unit, the Caddy site file and the `server:provision`, `server:credentials`, `server:deploy`, `server:key` and `server:logs` tasks. The README's "Run the server" section lists what the server needs. `build:server` still builds a static Linux binary.
+
 ## [0.1.0] - 2026-12-20
 
 ### Added
