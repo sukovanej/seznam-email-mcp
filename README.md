@@ -141,6 +141,52 @@ The server also accepts the key as `X-API-Key: <key>`. A missing or wrong key ge
 | `STATE_DIRECTORY` | `.` | Where `tags.json` lives. systemd sets it from `StateDirectory=` |
 | `PUBLIC_HOST` | | Host names Caddy serves, comma-separated. `/mcp` rejects any other `Host` header except loopback (DNS rebinding protection) |
 | `RUST_LOG` | `info,rmcp=warn` | |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | | OTLP/HTTP endpoint for traces and metrics, e.g. `http://127.0.0.1:4318`. Export is off while unset. See [Observability](#observability) |
+
+## Observability
+
+The server exports OpenTelemetry traces and metrics over OTLP/HTTP (protobuf). Nothing is exported until you set an endpoint, so a default install sends no data anywhere. To turn it on, add this to `/etc/seznam-email-mcp/seznam-email-mcp.env` and restart the service:
+
+```bash
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+```
+
+The SDK appends `/v1/traces` and `/v1/metrics` to that address. The build has no gRPC exporter, so point it at a collector's HTTP port (4318), not 4317. Other standard variables work too:
+
+| Variable | |
+| --- | --- |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `_METRICS_ENDPOINT` | Turn on one signal, at a full URL |
+| `OTEL_TRACES_EXPORTER=none` / `OTEL_METRICS_EXPORTER=none` | Turn one signal off |
+| `OTEL_SDK_DISABLED=true` | Turn both off |
+| `OTEL_EXPORTER_OTLP_HEADERS` | Auth for a hosted backend, e.g. `authorization=Bearer%20<token>` |
+| `OTEL_SERVICE_NAME` | Defaults to `seznam-email-mcp` |
+| `OTEL_RESOURCE_ATTRIBUTES` | Extra resource attributes, e.g. `deployment.environment.name=prod` |
+| `OTEL_TRACES_SAMPLER` / `_ARG` | Sampling. Default keeps every trace |
+| `OTEL_METRIC_EXPORT_INTERVAL` | Milliseconds between metric exports. Default 60000 |
+
+Each trace starts at the HTTP request. A tool call looks like this:
+
+```
+POST /mcp
+└─ tools/call search_emails
+   ├─ IMAP connect
+   ├─ IMAP SELECT
+   ├─ IMAP UID SEARCH
+   └─ IMAP UID FETCH
+```
+
+`send_email`, `reply_email` and `forward_email` add an `SMTP send` span, and an `IMAP APPEND` span for the Sent copy. A client that sends a W3C `traceparent` header gets these spans in its own trace. A failed span carries the error message as its status, the same text the tool returns. Spans don't record addresses, subjects, search terms or folder names, only counts like `imap.uids` and `smtp.recipients`.
+
+Metrics, all histograms in seconds:
+
+| Metric | Attributes |
+| --- | --- |
+| `http.server.request.duration` | `http.request.method`, `http.route`, `http.response.status_code` |
+| `mcp.server.operation.duration` | `gen_ai.tool.name`, `mcp.method.name`, `error.type` (`tool_error` when the tool failed) |
+| `seznam.imap.connect.duration` | `server.address`, `error.type` on failure |
+| `seznam.smtp.send.duration` | `server.address`, `error.type` on failure |
+
+Spans don't show up in the stderr log, which keeps its usual format.
 
 ## Things to know
 

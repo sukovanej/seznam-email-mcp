@@ -3,25 +3,30 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
+use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use mail_parser::{AddressList, MessageParser, MessagePart};
 use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResult, ContentBlock, Implementation, ResourceContents, ServerCapabilities,
-    ServerConfig,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+    ResourceContents, ServerCapabilities, ServerConfig,
 };
-use rmcp::{ServerHandler, tool, tool_handler, tool_router};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData, RoleServer, ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use tracing::Instrument;
 
 use crate::config::MailConfig;
 use crate::imap::{FetchedHeader, Imap, Search, Special};
 use crate::smtp::{self, OutAttachment, Outgoing};
 use crate::tags::{self, TagStore};
+use crate::telemetry::{self, RequestSpan, ToolOutcome};
 use crate::text::{field, one_line};
 
 const INSTRUCTIONS: &str = "Tools for the user's Seznam.cz mailbox (IMAP and SMTP). Messages \
@@ -1388,6 +1393,46 @@ impl MailTools {
 )]
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for MailTools {
+    /// rmcp's router, plus a span and a duration metric per call.
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        // Names come from the client: an unknown one would add a metric
+        // series per typo.
+        let tool = if self.tool_router.has_route(&request.name) {
+            request.name.to_string()
+        } else {
+            "unknown".to_string()
+        };
+        let parent = context
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|parts| parts.extensions.get::<RequestSpan>());
+        let span = telemetry::tool_span(&tool, parent);
+        let started = Instant::now();
+        let result = self
+            .tool_router
+            .call(ToolCallContext::new(self, request, context))
+            .instrument(span.clone())
+            .await;
+        let outcome = match &result {
+            Ok(CallToolResponse::Complete(r)) if r.is_error == Some(true) => {
+                ToolOutcome::ToolError(
+                    r.content
+                        .iter()
+                        .find_map(|c| c.as_text())
+                        .map_or("", |t| t.text.as_str()),
+                )
+            }
+            Ok(_) => ToolOutcome::Ok,
+            Err(e) => ToolOutcome::Protocol(e.code.0, &e.message),
+        };
+        telemetry::finish_tool_call(&span, &tool, started.elapsed(), &outcome);
+        result
+    }
+
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(

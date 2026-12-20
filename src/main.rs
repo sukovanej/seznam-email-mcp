@@ -18,6 +18,7 @@ use seznam_email_mcp::auth::{self, ApiKey};
 use seznam_email_mcp::config::MailConfig;
 use seznam_email_mcp::imap;
 use seznam_email_mcp::tags::TagStore;
+use seznam_email_mcp::telemetry;
 use seznam_email_mcp::tools::MailTools;
 
 #[derive(Parser)]
@@ -111,17 +112,20 @@ struct ServeArgs {
     state_dir: PathBuf,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,rmcp=warn".into()),
-        )
-        .with_writer(std::io::stderr)
-        .init();
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    // Before the runtime starts and after it ends: the OTLP exporters use a
+    // blocking HTTP client that panics on a runtime thread.
+    let telemetry = telemetry::init("info,rmcp=warn")?;
+    let result = tokio::runtime::Runtime::new()
+        .context("starting the async runtime")?
+        .block_on(run(cli));
+    telemetry.shutdown();
+    result
+}
 
-    match Cli::parse().command {
+async fn run(cli: Cli) -> Result<()> {
+    match cli.command {
         Command::GenKey => {
             #[expect(clippy::print_stdout, reason = "the key is the command's output")]
             {
@@ -181,7 +185,8 @@ async fn serve(args: ServeArgs) -> Result<()> {
         ));
     let app = Router::new()
         .route("/health", get(|| async { "ok" }))
-        .merge(mcp);
+        .merge(mcp)
+        .layer(middleware::from_fn(telemetry::trace_http));
 
     let listener = TcpListener::bind(args.listen)
         .await

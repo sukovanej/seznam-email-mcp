@@ -47,6 +47,9 @@ if [[ ! -f $ENV_FILE ]]; then
     echo "# SEZNAM_FROM_NAME=Your Name"
     echo "# Set to false if Seznam already files SMTP mail in Sent and you see duplicates."
     echo "SEZNAM_SAVE_SENT=true"
+    echo "# OpenTelemetry traces and metrics over OTLP/HTTP; off while unset."
+    echo "# OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318"
+    echo "# OTEL_EXPORTER_OTLP_HEADERS=authorization=Bearer%20<token>"
   ) >"$ENV_FILE"
   new_key=true
 fi

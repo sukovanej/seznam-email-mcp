@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use lettre::address::{Address, Envelope};
@@ -14,6 +14,7 @@ use lettre::transport::smtp::extension::ClientId;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 
 use crate::config::MailConfig;
+use crate::telemetry;
 
 pub struct OutAttachment {
     pub filename: String,
@@ -166,7 +167,27 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(300);
 /// IPv6, which a droplet without IPv6 can't reach. So resolve here, try IPv4
 /// first, and pick the first address that answers a test connection before
 /// sending: a failed attempt never risks sending the message twice.
+#[tracing::instrument(
+    target = "seznam_email_mcp::spans",
+    name = "SMTP send",
+    skip_all,
+    fields(
+        otel.kind = "client",
+        server.address = %cfg.smtp_host,
+        server.port = cfg.smtp_port,
+        smtp.recipients = envelope.to().len(),
+        smtp.message_size = message.len(),
+    ),
+    err
+)]
 pub async fn send(cfg: &MailConfig, envelope: &Envelope, message: &[u8]) -> Result<()> {
+    let started = Instant::now();
+    let res = send_inner(cfg, envelope, message).await;
+    telemetry::record_smtp_send(&cfg.smtp_host, started.elapsed(), res.is_ok());
+    res
+}
+
+async fn send_inner(cfg: &MailConfig, envelope: &Envelope, message: &[u8]) -> Result<()> {
     let mut addrs: Vec<SocketAddr> =
         tokio::net::lookup_host((cfg.smtp_host.as_str(), cfg.smtp_port))
             .await
