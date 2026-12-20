@@ -151,7 +151,7 @@ The server exports OpenTelemetry traces and metrics over OTLP/HTTP (protobuf). N
 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
 ```
 
-The SDK appends `/v1/traces` and `/v1/metrics` to that address. The build has no gRPC exporter, so point it at a collector's HTTP port (4318), not 4317. Other standard variables work too:
+The SDK appends `/v1/traces` and `/v1/metrics` to that address. The build has no gRPC exporter, so point it at a collector's HTTP port (4318), not 4317. If the exporter can't be set up, say the URL doesn't parse, the server logs an error and runs without that signal. Other standard variables work too:
 
 | Variable | |
 | --- | --- |
