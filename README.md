@@ -1,6 +1,6 @@
 # seznam-email-mcp
 
-An MCP server for a Seznam.cz mailbox, written in Rust. It reads and organizes mail over IMAP (`imap.seznam.cz:993`), sends over SMTP (`smtp.seznam.cz:465`), and serves MCP over streamable HTTP at `/mcp` behind a static API key. It runs on a droplet as a systemd service, with Caddy handling TLS in front.
+An MCP server for a Seznam.cz mailbox, written in Rust. It reads and organizes mail over IMAP (`imap.seznam.cz:993`), sends over SMTP (`smtp.seznam.cz:465`), and serves MCP over streamable HTTP at `/mcp` behind a static API key. It's meant to run on a server as a systemd service, with a TLS proxy such as Caddy in front.
 
 ## Tools
 
@@ -33,7 +33,7 @@ Tags work like Gmail labels: a message can have several, and tagging doesn't mov
 
 Seznam saves keywords but its IMAP search rejects them ("Unknown flag-keyword"). So tag searches and `list_tags` read the flags of every message and filter on the server side. That takes about 3 seconds for 18,000 messages. When a tag search also has other criteria, Seznam's own search narrows the result.
 
-Seznam also keeps every keyword it has ever seen in each folder's `FLAGS` list, and IMAP has no command to forget one. So the tag list lives in `tags.json` in the state directory (`/var/lib/seznam-email-mcp` on the droplet). `list_tags` shows the tags from that file, plus any keyword another mail app put on a message.
+Seznam also keeps every keyword it has ever seen in each folder's `FLAGS` list, and IMAP has no command to forget one. So the tag list lives in `tags.json` in the state directory (`/var/lib/seznam-email-mcp` under systemd's `StateDirectory=`). `list_tags` shows the tags from that file, plus any keyword another mail app put on a message.
 
 Mail apps that support IMAP keywords, like Thunderbird, see the tags too. Seznam's web interface doesn't show them.
 
@@ -66,40 +66,20 @@ export MCP_API_KEY=$(./target/release/seznam-email-mcp gen-key)
 
 It listens on `127.0.0.1:8790` by default.
 
-## Deploy to the droplet
+## Run the server
 
-The deploy scripts expect Caddy to be running already, with `/etc/caddy/Caddyfile` importing `/etc/caddy/sites/*.caddy`. That's how the obsidian-agent provisioner leaves the server. This project adds one site file and reloads Caddy gracefully, so other sites keep serving.
+Each [release](#releases) has a static Linux build for x86_64 and ARM, and `mise run build:server` cross-compiles one locally. The server needs:
 
-1. Point a DNS A record, e.g. `mail-mcp.example.com`, at the droplet.
-2. `mise install` sets up the pinned Rust, zig and cargo-zigbuild.
-3. Create `mise.local.toml` (git ignores it):
+- `MCP_API_KEY`, at least 32 characters, from `seznam-email-mcp gen-key`
+- `SEZNAM_EMAIL`, and the password in `SEZNAM_PASSWORD_FILE` so it stays out of the environment. Under systemd, `LoadCredential=` can hand the service a private copy of a root-only file
+- `PUBLIC_HOST`, the host name(s) clients reach it at
+- a writable `STATE_DIRECTORY` for `tags.json`
 
-   ```toml
-   [env]
-   SZ_SSH = "root@203.0.113.10"
-   SZ_PUBLIC_HOST = "mail-mcp.example.com"
-   ```
+```bash
+seznam-email-mcp serve --listen 127.0.0.1:8790
+```
 
-   The SSH user needs to be root or have passwordless sudo.
-4. Provision. This builds a static musl binary and installs the `seznam-email-mcp` user, `/etc/seznam-email-mcp/`, the systemd unit and the Caddy site. It also generates an API key.
-
-   ```bash
-   mise run server:provision
-   ```
-
-5. Store your Seznam credentials. The task prompts on your machine and pipes the password over SSH to the droplet. There it tests the IMAP login first and only then installs the password as `/etc/seznam-email-mcp/password` (root-only), so a rejected password never replaces a working one. It never lands in your shell history or in the environment file. The service gets it through systemd `LoadCredential`.
-
-   ```bash
-   mise run server:credentials
-   ```
-
-6. Get the API key:
-
-   ```bash
-   mise run server:key
-   ```
-
-Later releases ship with `mise run server:deploy`, which installs the binary and the systemd unit. Logs come from `mise run server:logs`.
+It speaks plain HTTP, so put Caddy or another TLS proxy in front, with response buffering off, because MCP uses server-sent events. In Caddy that's `flush_interval -1` in the `reverse_proxy` block. `GET /health` answers without a key.
 
 ## Connect a client
 
@@ -145,7 +125,7 @@ The server also accepts the key as `X-API-Key: <key>`. A missing or wrong key ge
 
 ## Observability
 
-The server exports OpenTelemetry traces and metrics over OTLP/HTTP (protobuf). Nothing is exported until you set an endpoint, so a default install sends no data anywhere. To turn it on, add this to `/etc/seznam-email-mcp/seznam-email-mcp.env` and restart the service:
+The server exports OpenTelemetry traces and metrics over OTLP/HTTP (protobuf). Nothing is exported until you set an endpoint, so a default install sends no data anywhere. To turn it on, add this to the service's environment file and restart the service:
 
 ```bash
 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
@@ -192,9 +172,9 @@ Spans don't show up in the stderr log, which keeps its usual format.
 
 - Email content is written by whoever sent it. The server's instructions tell the model to treat it as data and to confirm with you before sending, but your MCP client's tool approval prompts are the real safeguard. Keep them on for `send_email`, `reply_email`, `forward_email` and `delete_emails`.
 - Searches with Czech diacritics send `CHARSET UTF-8`. I haven't verified that against Seznam's server yet. If a search like `from: "Šťastný"` returns nothing, search without the diacritics.
-- DigitalOcean blocks outgoing SMTP (ports 25, 465 and 587) on new droplets, so sending fails with a timeout while reading works. Ask their support to lift the block for the droplet, or run the server somewhere that allows SMTP. `nc -vz smtp.seznam.cz 465` from the droplet shows whether it's open.
+- DigitalOcean blocks outgoing SMTP (ports 25, 465 and 587) on new droplets, so sending fails with a timeout while reading works. Ask their support to lift the block for the droplet, or run the server somewhere that allows SMTP. `nc -vz smtp.seznam.cz 465` from the server shows whether it's open.
 - Folder roles come from the IMAP SPECIAL-USE flags, with a fallback on names like `Sent`, `Odeslané`, `Trash`, `Koš`.
-- With the API key, anyone can read and send your mail. Treat it like the mailbox password, and rotate it by editing `/etc/seznam-email-mcp/seznam-email-mcp.env` and restarting the service.
+- With the API key, anyone can read and send your mail. Treat it like the mailbox password, and rotate it by changing `MCP_API_KEY` and restarting the service.
 
 ## Development
 
@@ -202,7 +182,7 @@ Spans don't show up in the stderr log, which keeps its usual format.
 mise run check
 ```
 
-That runs the format check, clippy with warnings as errors, shellcheck, and the tests.
+That runs the format check, clippy with warnings as errors, shellcheck on `scripts/`, and the tests.
 
 Note every user-visible change under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md), in the same pull request.
 
