@@ -158,6 +158,22 @@ mise run check
 
 That runs the format check, clippy with warnings as errors, shellcheck, and the tests.
 
+Note every user-visible change under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md), in the same pull request.
+
+## Releases
+
+Each [release](https://github.com/sukovanej/seznam-email-mcp/releases) has a static Linux binary for x86_64 and for ARM (`seznam-email-mcp-<target>`), each with a `.sha256` file. To cut one:
+
+1. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [0.2.0] - YYYY-MM-DD` and start a new empty `## [Unreleased]` above it.
+2. Set `version = "0.2.0"` in `Cargo.toml` and run `cargo check` so `Cargo.lock` follows.
+3. Merge that, then tag the merge commit and push the tag:
+
+   ```bash
+   git tag 0.2.0 && git push origin 0.2.0
+   ```
+
+The release workflow checks that the tag matches `Cargo.toml`, builds both binaries, runs each one, and publishes them with that version's changelog section as the notes. A tag with a hyphen, like `0.2.0-rc.1`, becomes a prerelease.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).

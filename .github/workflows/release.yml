@@ -1,0 +1,108 @@
+name: Release
+
+# Push a tag equal to the version in Cargo.toml, without a "v" (for example
+# 0.2.0), after moving the changelog's Unreleased notes under that version.
+# The release carries a static Linux binary per architecture, each with a
+# .sha256 file, and the version's CHANGELOG.md section as its notes.
+#
+# A pull request that changes this file, the changelog script or the
+# dependencies builds everything but publishes nothing.
+on:
+  push:
+    tags: ["[0-9]+.[0-9]+.[0-9]+*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/changelog-section.sh
+      - Cargo.toml
+      - Cargo.lock
+
+permissions:
+  contents: read
+
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tag matches the crate version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          crate="$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.name == "seznam-email-mcp") | .version')"
+          if [ "$crate" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME doesn't match the version in Cargo.toml ($crate)"
+            exit 1
+          fi
+      - name: Release notes from CHANGELOG.md
+        run: |
+          case "$GITHUB_REF" in
+            refs/tags/*) scripts/changelog-section.sh "$GITHUB_REF_NAME" > notes.md ;;
+            # A dry run on a pull request: Unreleased may be empty right
+            # after a release, which is fine.
+            *) scripts/changelog-section.sh Unreleased > notes.md || true ;;
+          esac
+          cat notes.md
+      - uses: actions/upload-artifact@v7
+        with:
+          name: notes
+          path: notes.md
+          if-no-files-found: error
+
+  binary:
+    name: binary (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+    env:
+      SZ_SERVER_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: rust zig github:rust-cross/cargo-zigbuild
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - run: mise run build:server
+      - name: Stage
+        run: |
+          name="seznam-email-mcp-$SZ_SERVER_TARGET"
+          mkdir dist
+          cp "target/$SZ_SERVER_TARGET/release/seznam-email-mcp" "dist/$name"
+          cd dist
+          sha256sum "$name" > "$name.sha256"
+      # Each runner matches its target's architecture, so the binary runs.
+      - name: Smoke test
+        run: |
+          "dist/seznam-email-mcp-$SZ_SERVER_TARGET" --version
+          file "dist/seznam-email-mcp-$SZ_SERVER_TARGET" | grep -q "statically linked"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: binary-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [notes, binary]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mv assets/notes.md notes.md
+          prerelease=""
+          case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" assets/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$GITHUB_REF_NAME" --notes-file notes.md $prerelease

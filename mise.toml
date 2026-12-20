@@ -22,8 +22,8 @@ description = "Clippy on every target, warnings are errors"
 run = "cargo clippy --all-targets --locked -- -D warnings"
 
 [tasks."lint:shell"]
-description = "Shellcheck the deploy script"
-run = "shellcheck deploy/*.sh"
+description = "Shellcheck the deploy and release scripts"
+run = "shellcheck deploy/*.sh scripts/*.sh"
 
 [tasks.test]
 description = "Run all tests"
