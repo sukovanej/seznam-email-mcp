@@ -1,0 +1,32 @@
+[Unit]
+Description=seznam-email-mcp (MCP endpoint for a Seznam.cz mailbox)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=seznam-email-mcp
+Group=seznam-email-mcp
+EnvironmentFile=/etc/seznam-email-mcp/seznam-email-mcp.env
+# The password stays out of the environment: systemd hands the service a
+# private copy of this root-only file.
+LoadCredential=seznam-password:/etc/seznam-email-mcp/password
+Environment=SEZNAM_PASSWORD_FILE=%d/seznam-password
+# Writable /var/lib/seznam-email-mcp for the tag list, passed in as
+# STATE_DIRECTORY.
+StateDirectory=seznam-email-mcp
+StateDirectoryMode=0700
+ExecStart=/usr/local/bin/seznam-email-mcp serve --listen 127.0.0.1:8790
+Restart=on-failure
+RestartSec=2
+MemoryMax=250M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

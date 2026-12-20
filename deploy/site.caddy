@@ -1,0 +1,8 @@
+# seznam-email-mcp site. provision.sh fills in the host and installs this as
+# /etc/caddy/sites/seznam-email-mcp.caddy. Caddy gets the TLS certificate.
+__PUBLIC_HOST__ {
+	reverse_proxy 127.0.0.1:8790 {
+		# Server-sent events must not be buffered.
+		flush_interval -1
+	}
+}

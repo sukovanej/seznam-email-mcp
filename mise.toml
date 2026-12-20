@@ -1,0 +1,133 @@
+# Pinned tools and tasks for seznam-email-mcp.
+# `mise install` sets everything up; `mise tasks` lists what you can run.
+# Put SZ_SSH and SZ_PUBLIC_HOST in mise.local.toml (not committed).
+
+[tools]
+rust = { version = "1.100.1", components = "rustfmt,clippy", targets = "x86_64-unknown-linux-musl,aarch64-unknown-linux-musl" }
+zig = "0.15.2"
+"github:rust-cross/cargo-zigbuild" = "0.25.0"
+shellcheck = "0.11.0"
+
+[env]
+# Linux target of the droplet binary. DigitalOcean droplets are x86_64; set
+# aarch64-unknown-linux-musl in mise.local.toml for an ARM server.
+SZ_SERVER_TARGET = "{{ get_env(name='SZ_SERVER_TARGET', default='x86_64-unknown-linux-musl') }}"
+
+[tasks.fmt]
+description = "Format all Rust code"
+run = "cargo fmt --all"
+
+[tasks.lint]
+description = "Clippy on every target, warnings are errors"
+run = "cargo clippy --all-targets --locked -- -D warnings"
+
+[tasks."lint:shell"]
+description = "Shellcheck the deploy script"
+run = "shellcheck deploy/*.sh"
+
+[tasks.test]
+description = "Run all tests"
+run = "cargo test --locked"
+
+[tasks.check]
+description = "Format check, lints and tests"
+depends = ["lint", "lint:shell"]
+run = ["cargo fmt --all -- --check", "cargo test --locked"]
+
+[tasks."build:server"]
+description = "Build a static Linux binary for the droplet"
+run = "cargo zigbuild --release --locked --target $SZ_SERVER_TARGET"
+
+[tasks."server:provision"]
+description = "Set up the droplet: user, config, systemd service, Caddy site"
+depends = ["build:server"]
+shell = "bash -c"
+run = '''
+set -euo pipefail
+: "${SZ_SSH:?set SZ_SSH in mise.local.toml, e.g. root@203.0.113.10}"
+: "${SZ_PUBLIC_HOST:?set SZ_PUBLIC_HOST in mise.local.toml, e.g. mail-mcp.example.com}"
+stage=/tmp/seznam-email-mcp-deploy
+ssh "$SZ_SSH" "rm -rf $stage && mkdir -p $stage"
+scp -q deploy/provision.sh deploy/site.caddy deploy/*.service \
+  "target/$SZ_SERVER_TARGET/release/seznam-email-mcp" "$SZ_SSH:$stage/"
+ssh -t "$SZ_SSH" "sudo bash $stage/provision.sh '$SZ_PUBLIC_HOST'; status=\$?; rm -rf $stage; exit \$status"
+'''
+
+[tasks."server:credentials"]
+description = "Check a Seznam address and password on the droplet, then store them and restart"
+shell = "bash -c"
+run = '''
+set -euo pipefail
+: "${SZ_SSH:?set SZ_SSH in mise.local.toml}"
+read -rp "Seznam address: " email
+# Plain address characters only: the address ends up in a root shell and a
+# sed expression on the droplet.
+[[ $email =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]+$ ]] || { echo "error: '$email' is not a plain address" >&2; exit 1; }
+IFS= read -rsp "Password (or application password): " password; echo
+[[ -n $password ]] || { echo "error: empty password" >&2; exit 1; }
+# Runs as root on the droplet. It tests the new login before installing it,
+# so a rejected password never replaces a working one.
+remote=$(base64 <<'SCRIPT' | tr -d '\n'
+set -eu
+email=$1
+dir=/etc/seznam-email-mcp
+umask 077
+tmp=$(mktemp "$dir/password.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+cat > "$tmp"
+echo "==> checking the IMAP login on the droplet"
+SEZNAM_EMAIL=$email SEZNAM_PASSWORD_FILE=$tmp /usr/local/bin/seznam-email-mcp check
+mv "$tmp" "$dir/password"
+if grep -q '^SEZNAM_EMAIL=' "$dir/seznam-email-mcp.env"; then
+  sed -i "s|^SEZNAM_EMAIL=.*|SEZNAM_EMAIL=$email|" "$dir/seznam-email-mcp.env"
+else
+  echo "SEZNAM_EMAIL=$email" >> "$dir/seznam-email-mcp.env"
+fi
+systemctl restart seznam-email-mcp
+for _ in $(seq 1 20); do curl -fsS http://127.0.0.1:8790/health >/dev/null 2>&1 && break; sleep 0.5; done
+curl -fsS http://127.0.0.1:8790/health >/dev/null
+echo "==> stored; the service restarted with the new login"
+SCRIPT
+)
+# The script travels base64-encoded in the command; the password over stdin.
+printf '%s' "$password" | ssh "$SZ_SSH" "sudo bash -c \"\$(echo $remote | base64 -d)\" seznam-credentials $email"
+'''
+
+[tasks."server:deploy"]
+description = "Build and ship a new binary and systemd unit to the droplet"
+depends = ["build:server"]
+shell = "bash -c"
+run = '''
+set -euo pipefail
+: "${SZ_SSH:?set SZ_SSH in mise.local.toml, e.g. root@203.0.113.10}"
+scp -q "target/$SZ_SERVER_TARGET/release/seznam-email-mcp" "$SZ_SSH:/tmp/seznam-email-mcp.new"
+scp -q deploy/seznam-email-mcp.service "$SZ_SSH:/tmp/seznam-email-mcp.service.new"
+ssh "$SZ_SSH" 'sudo sh -euc "
+  install -m 0755 /tmp/seznam-email-mcp.new /usr/local/bin/seznam-email-mcp
+  install -m 0644 /tmp/seznam-email-mcp.service.new /etc/systemd/system/seznam-email-mcp.service
+  rm -f /tmp/seznam-email-mcp.new /tmp/seznam-email-mcp.service.new
+  systemctl daemon-reload
+  systemctl restart seznam-email-mcp
+  for i in \$(seq 1 20); do curl -fsS http://127.0.0.1:8790/health >/dev/null 2>&1 && break; sleep 0.5; done
+  curl -fsS http://127.0.0.1:8790/health >/dev/null
+  seznam-email-mcp --version
+"'
+'''
+
+[tasks."server:key"]
+description = "Print the droplet's MCP API key"
+shell = "bash -c"
+run = '''
+set -euo pipefail
+: "${SZ_SSH:?set SZ_SSH in mise.local.toml}"
+ssh "$SZ_SSH" "sudo grep ^MCP_API_KEY= /etc/seznam-email-mcp/seznam-email-mcp.env"
+'''
+
+[tasks."server:logs"]
+description = "Follow seznam-email-mcp logs on the droplet"
+shell = "bash -c"
+run = '''
+set -euo pipefail
+: "${SZ_SSH:?set SZ_SSH in mise.local.toml}"
+ssh -t "$SZ_SSH" "sudo journalctl -u seznam-email-mcp -f -n 100"
+'''
