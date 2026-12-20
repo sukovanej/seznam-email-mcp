@@ -14,8 +14,12 @@ chrono = "0.4.46"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 futures = "0.3.34"
 getrandom = "0.4.4"
+http-body = "1.1.0"
 lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "rustls", "webpki-roots", "aws-lc-rs"] }
 mail-parser = "1.0.6"
+opentelemetry = { version = "0.33.1", default-features = false, features = ["trace", "metrics"] }
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["http-proto", "reqwest-blocking-client", "reqwest-rustls", "trace", "metrics", "internal-logs"] }
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace", "metrics", "internal-logs"] }
 rmcp = { version = "3.16.0", features = ["server", "macros", "transport-streamable-http-server"] }
 schemars = "1.2.3"
 serde = { version = "1.0.230", features = ["derive"] }
@@ -27,6 +31,7 @@ tokio-io-timeout = "1.2.1"
 tokio-rustls = "0.26.6"
 tokio-util = "0.7.20"
 tracing = "0.1.45"
+tracing-opentelemetry = { version = "0.34.0", default-features = false }
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 webpki-roots = "1.0.12"
 

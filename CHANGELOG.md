@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- OpenTelemetry traces and metrics over OTLP/HTTP, off until `OTEL_EXPORTER_OTLP_ENDPOINT` is set. Each trace runs from the HTTP request through the tool call down to single IMAP commands and the SMTP send, and joins a client's trace when it sends `traceparent`. Spans hold counts, never addresses, subjects, search terms or folder names. Duration histograms cover HTTP requests, tool calls per tool, IMAP logins and SMTP sends.
+
 ## [0.1.0] - 2026-12-20
 
 ### Added
